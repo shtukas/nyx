@@ -44,7 +44,7 @@ class Dives
                     puts note["text"]
                 }
             PolyFunctions::linkedObjects(object)
-                .sort_by{|o1, o2| o1["datetime"] <=> o2["datetime"] }
+                .sort_by{|object| object["datetime"] }
                 .each{|lo|
                     store.register(lo)
                     puts "[#{store.prefixString()}] linked: #{PolyFunctions::toString(lo)}"

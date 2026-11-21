@@ -2,7 +2,7 @@
 # encoding: UTF-8
 class Search
 
-    # Search::isMatch(object, fragment)
+    # Search::isMatch(object, fragment) # boolean
     def self.isMatch(object, fragment)
         return true if object["uuid"].include?(fragment)
         if object["mikuType"] == "NxDataText" then
@@ -26,8 +26,9 @@ class Search
             loop {
                 system('clear')
                 objects = NxObjectIO::allObjects()
+                            .reject{|object| object["mikuType"] == "NxLink" }
                             .select{|item| Search::isMatch(item, fragment) }
-                            .sort_by{|o1, o2| o1["datetime"] <=> o2["datetime"] }
+                            .sort_by{|object| object["datetime"] }
 
                 if objects.empty? then
                     puts "Could not find a matching element for '#{fragment}'"

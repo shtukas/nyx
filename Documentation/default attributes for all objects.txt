@@ -2,6 +2,11 @@ default attributes for all objects:
     uuid        : String
     mikuType    : String
     random      : String # [1]
+
+default attributes for all network node types:
+    uuid        : String
+    mikuType    : String
+    random      : String # [1]
     datetime    : DateTime Iso 8601 UTC Zulu
 
 [1] Important. Ensures that we do not override objects, which helps with file system 
