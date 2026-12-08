@@ -36,27 +36,36 @@ class Dives
 
             store = ListingStore.new()
             puts PolyFunctions::toString(object).green
-            puts ""
-            PolyFunctions::objectToItsNotes(object)
-                .each{|note|
-                    store.register(note)
-                    puts "[#{store.prefixString()}] #{PolyFunctions::toString(note)}"
-                    puts note["text"]
-                }
-            PolyFunctions::linkedObjects(object)
-                .sort_by{|object| object["datetime"] }
-                .each{|lo|
-                    store.register(lo)
-                    puts "[#{store.prefixString()}] linked: #{PolyFunctions::toString(lo)}"
-                }
+            
+            notes = PolyFunctions::objectToItsNotes(object)
+            if notes.size > 0 then
+                puts ""
+                PolyFunctions::objectToItsNotes(object)
+                    .each{|note|
+                        store.register(note)
+                        puts "[#{store.prefixString()}] #{PolyFunctions::toString(note)}"
+                        puts note["text"]
+                    }
+            end
+
+            linked_objects = PolyFunctions::linkedObjects(object)
+            if linked_objects.size > 0 then
+                puts ""
+                PolyFunctions::linkedObjects(object)
+                    .sort_by{|object| object["datetime"] }
+                    .each{|lo|
+                        store.register(lo)
+                        puts "[#{store.prefixString()}] linked: #{PolyFunctions::toString(lo)}"
+                    }
+            end
+
             puts ""
 
             if isSeekingSelect then
-                puts ""
-                puts "commands: #{"select".green} | access | connect | expose | update description | make note | disconnect | destroy"
+                puts "commands: #{"select".green} | access | connect | expose | description | note | disconnect | destroy"
             else
-                puts ""
-                puts "commands: access | connect | expose | update description | make note | disconnect | destroy"
+                puts "commands: access | connect | expose | description | note | disconnect | destroy"
+                puts "commands: forge replacement"
                 puts "commands: permanode -> navigation node"
             end
 
@@ -87,13 +96,13 @@ class Dives
                 LucilleCore::pressEnterToContinue()
                 next
             end
-            if command == "update description" then
+            if command == "description" then
                 description = LucilleCore::askQuestionAnswerAsString("description: ")
                 object["description"] = description
                 NxObjectIO::commitObject(object)
                 next
             end
-            if command == "make note" then
+            if command == "note" then
                 text = LucilleCore::editTextSynchronously("").strip
                 next if text == ""
                 note = Forges::forgeNxNote(object["uuid"], text)
@@ -127,6 +136,12 @@ class Dives
                     NxObjectIO::destroy(object["uuid"])
                     return
                 end
+                next
+            end
+            if command == "forge replacement" then
+                replacement = PolyFunctions::forgeNewNodeOrNull()
+                replacement["uuid"] = object["uuid"]
+                NxObjectIO::commitObject(replacement)
                 next
             end
         }

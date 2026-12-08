@@ -190,7 +190,6 @@ class PolyFunctions
             return Forges::forgeNxDataUniqueString(description, uniquestring)
         end
         if option == "navigation node" then
-            description = LucilleCore::askQuestionAnswerAsString("description: ")
             return Forges::forgeNavigationNode(description)
         end
     end
