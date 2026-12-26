@@ -64,8 +64,8 @@ than causing an error, so you can list roots that are only sometimes available.
 
 Scan results are cached at /tmp/nyx-cache.json for 20 minutes to keep searches
 fast. Any edit to a Nyx15.json (via `nyx init`, `nyx description`, `nyx tag`,
-or `nyx tags`) invalidates that cache, so the next search rescans and reflects
-your changes.
+`nyx node`, or `nyx tags`) invalidates that cache, so the next search rescans
+and reflects your changes.
 
 To get started, create the file with your own roots:
 
@@ -101,6 +101,8 @@ enum Commands {
     Tag,
     /// List / remove / add tags interactively
     Tags,
+    /// Create a new node directory on the Desktop and tag it
+    Node,
     /// Search all roots for directories whose description or tags contain the
     /// substring. Requires ~/nyx-config.json; see `nyx --help`.
     Search { search_pattern: String },
@@ -151,6 +153,16 @@ fn load_config() -> Result<Config> {
     let c: Config = serde_json::from_str(&data)
         .with_context(|| format!("parsing {}", p.display()))?;
     Ok(c)
+}
+
+// Compute YYYY, YYYY-MM, YYYY-MM-DD from the current local date.
+fn today_ymd() -> (String, String, String) {
+    let now = chrono::Local::now();
+    (
+        now.format("%Y").to_string(),
+        now.format("%m").to_string(),
+        now.format("%d").to_string(),
+    )
 }
 
 // ---------- Commands ----------
@@ -271,6 +283,107 @@ fn cmd_tags() -> Result<()> {
     }
 }
 
+fn prompt_yes_no(prompt: &str) -> Result<bool> {
+    loop {
+        let input: String = Input::with_theme(&ColorfulTheme::default())
+            .with_prompt(prompt)
+            .interact_text()?;
+        let s = input.trim().to_lowercase();
+        match s.as_str() {
+            "yes" | "y" => return Ok(true),
+            "no" | "n" => return Ok(false),
+            _ => println!("Please answer 'yes' or 'no'."),
+        }
+    }
+}
+
+fn cmd_node() -> Result<()> {
+    // 1. Ask for the directory name.
+    let name: String = Input::with_theme(&ColorfulTheme::default())
+        .with_prompt("Directory name")
+        .interact_text()?;
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        bail!("empty name");
+    }
+    if name.contains('/') {
+        bail!("name must not contain '/'");
+    }
+
+    // 2. Create ~/Desktop/<name>.
+    let home = dirs::home_dir().context("cannot find home directory")?;
+    let desktop = home.join("Desktop");
+    if !desktop.is_dir() {
+        bail!("{} does not exist", desktop.display());
+    }
+    let node_dir = desktop.join(&name);
+    if node_dir.exists() {
+        bail!("{} already exists", node_dir.display());
+    }
+    fs::create_dir(&node_dir)
+        .with_context(|| format!("creating {}", node_dir.display()))?;
+
+    // 3. Ask for a description and write Nyx15.json inside it.
+    let description: String = Input::with_theme(&ColorfulTheme::default())
+        .with_prompt("Description")
+        .interact_text()?;
+    let mut n = Nyx {
+        id: Uuid::new_v4().to_string(),
+        description: description.trim().to_string(),
+        tags: Vec::new(),
+    };
+    save_nyx(&node_dir, &n)?;
+    println!("Created {}", node_dir.join(NYX_FILE).display());
+
+    // 4. Prompt for tags until an empty line is entered.
+    loop {
+        let tag: String = Input::with_theme(&ColorfulTheme::default())
+            .with_prompt("tag")
+            .allow_empty(true)
+            .interact_text()?;
+        let tag = tag.trim().to_string();
+        if tag.is_empty() {
+            break;
+        }
+        if n.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+            println!("Tag already exists.");
+            continue;
+        }
+        n.tags.push(tag.clone());
+        save_nyx(&node_dir, &n)?;
+        println!("Added tag '{}'.", tag);
+    }
+
+    // 5. Conditionally offer to move to the timeline.
+    let timeline_root = home.join("Galaxy").join("Timeline");
+    if !timeline_root.is_dir() {
+        return Ok(());
+    }
+
+    if !prompt_yes_no("Move the directory to the timeline? (yes/no)")? {
+        return Ok(());
+    }
+
+    // Compute YYYY, YYYY-MM, YYYY-MM-DD from the current UTC date.
+    let (year, month, day) = today_ymd();
+    let month_dir_name = format!("{}-{} Nyx Nodes", year, month);
+    let dest_dir = timeline_root.join(&year).join(&month_dir_name);
+    fs::create_dir_all(&dest_dir)
+        .with_context(|| format!("creating {}", dest_dir.display()))?;
+
+    // Rename to "YYYY-MM-DD <name>" and move.
+    let new_name = format!("{}-{}-{} {}", year, month, day, name);
+    let dest = dest_dir.join(&new_name);
+    if dest.exists() {
+        bail!("{} already exists", dest.display());
+    }
+    fs::rename(&node_dir, &dest)
+        .with_context(|| format!("moving {} to {}", node_dir.display(), dest.display()))?;
+    println!("Moved to {}", dest.display());
+
+    Ok(())
+}
+
 // ---------- Search + cache ----------
 
 fn cache_is_fresh(c: &Cache) -> bool {
@@ -369,12 +482,11 @@ fn cmd_search(search_pattern: String) -> Result<()> {
     let labels: Vec<String> = matches
         .iter()
         .map(|e| {
-            let desc = if e.description.is_empty() {
+            if e.description.is_empty() {
                 "(no description)".to_string()
             } else {
                 e.description.clone()
-            };
-            format!("{}  —  {}", desc, e.path.display())
+            }
         })
         .collect();
 
@@ -408,6 +520,7 @@ fn main() -> Result<()> {
         Commands::Description => cmd_set_description(),
         Commands::Tag => cmd_add_tag(),
         Commands::Tags => cmd_tags(),
+        Commands::Node => cmd_node(),
         Commands::Search { search_pattern } => cmd_search(search_pattern),
     }
 }
