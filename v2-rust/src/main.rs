@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use dialoguer::{theme::ColorfulTheme, Input, Select};
+use dialoguer::{theme::ColorfulTheme, FuzzySelect, Input, Select};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 use walkdir::WalkDir;
+use console::{Key, Style, Term};
 
 const NYX_FILE: &str = "Nyx15.json";
 const CACHE_FILE: &str = "/tmp/nyx-cache.json";
@@ -105,7 +106,7 @@ enum Commands {
     Node,
     /// Search all roots for directories whose description or tags contain the
     /// substring. Requires ~/nyx-config.json; see `nyx --help`.
-    Search { search_pattern: String },
+    Search { search_pattern: Option<String> },
 }
 
 // ---------- Helpers ----------
@@ -459,56 +460,182 @@ fn get_cache() -> Result<Cache> {
     Ok(cache)
 }
 
-fn cmd_search(search_pattern: String) -> Result<()> {
-    let needle = search_pattern.to_lowercase();
+fn cmd_search(search_pattern: Option<String>) -> Result<()> {
     let cache = get_cache()?;
 
-    let matches: Vec<&CacheEntry> = cache
-        .entries
-        .iter()
-        .filter(|e| {
-            e.description.to_lowercase().contains(&needle)
-                || e.tags
-                    .iter()
-                    .any(|t| t.to_lowercase().contains(&needle))
-        })
-        .collect();
-
-    if matches.is_empty() {
-        println!("No directories match '{}'.", search_pattern);
+    // Non-interactive path: a pattern was supplied.
+    if let Some(pattern) = search_pattern {
+        let needle = pattern.to_lowercase();
+        let matches: Vec<&CacheEntry> = cache
+            .entries
+            .iter()
+            .filter(|e| {
+                e.description.to_lowercase().contains(&needle)
+                    || e.tags.iter().any(|t| t.to_lowercase().contains(&needle))
+            })
+            .collect();
+        if matches.is_empty() {
+            println!("No directories match '{}'.", pattern);
+            return Ok(());
+        }
+        let labels: Vec<String> = matches
+            .iter()
+            .map(|e| {
+                if e.description.is_empty() {
+                    "(no description)".to_string()
+                } else {
+                    e.description.clone()
+                }
+            })
+            .collect();
+        let selection = Select::with_theme(&ColorfulTheme::default())
+            .with_prompt("Select a directory to open in Finder")
+            .items(&labels)
+            .default(0)
+            .interact_opt()?;
+        if let Some(idx) = selection {
+            open_entry(matches[idx])?;
+        }
         return Ok(());
     }
 
-    let labels: Vec<String> = matches
-        .iter()
-        .map(|e| {
-            if e.description.is_empty() {
+    // Interactive path: live filter, results only shown once >= 2 chars typed.
+    if cache.entries.is_empty() {
+        println!("No directories found.");
+        return Ok(());
+    }
+    let chosen = interactive_pick(&cache.entries)?;
+    if let Some(entry) = chosen {
+        open_entry(entry)?;
+    }
+    Ok(())
+}
+
+fn open_entry(e: &CacheEntry) -> Result<()> {
+    println!("id={} path={}", e.id, e.path.display());
+    Command::new("open")
+        .arg(&e.path)
+        .status()
+        .context("running `open`")?;
+    Ok(())
+}
+
+const MIN_QUERY_LEN: usize = 2;
+
+fn interactive_pick(entries: &[CacheEntry]) -> Result<Option<&CacheEntry>> {
+    let term = Term::stdout();
+    let mut query = String::new();
+    let mut selected: usize = 0;
+
+    // Returns the indices into `entries` that match `query`.
+    let filter = |query: &str| -> Vec<usize> {
+        if query.chars().count() < MIN_QUERY_LEN {
+            return Vec::new();
+        }
+        let needle = query.to_lowercase();
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.description.to_lowercase().contains(&needle)
+                    || e.tags.iter().any(|t| t.to_lowercase().contains(&needle))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    };
+
+    let render = |query: &str, selected: usize, term: &Term| -> Result<()> {
+        term.clear_screen()?;
+        term.write_line(
+            "Type to filter (at least 2 characters). ↑/↓ to move, Enter to open, Esc to cancel.",
+        )?;
+
+        // Input prompt + query, both green.
+        term.write_line(&format!(
+            "{} {}",
+            Style::new().green().apply_to(">"),
+            Style::new().green().apply_to(query)
+        ))?;
+
+        if query.chars().count() < MIN_QUERY_LEN {
+            return Ok(());
+        }
+
+        let idxs = filter(query);
+        if idxs.is_empty() {
+            term.write_line("(no matches)")?;
+            return Ok(());
+        }
+
+        // Show up to 15 results around the selection.
+        let window = 15usize;
+        let start = if selected >= window {
+            selected + 1 - window
+        } else {
+            0
+        };
+        let end = (start + window).min(idxs.len());
+
+        for (row, &i) in idxs[start..end].iter().enumerate() {
+            let e = &entries[i];
+            let desc = if e.description.is_empty() {
                 "(no description)".to_string()
             } else {
                 e.description.clone()
+            };
+            let label = if e.tags.is_empty() {
+                desc
+            } else {
+                format!("{}  [{}]", desc, e.tags.join(", "))
+            };
+
+            let is_sel = start + row == selected;
+            let marker = if is_sel {
+                Style::new().cyan().apply_to(">").to_string()
+            } else {
+                " ".to_string()
+            };
+            term.write_line(&format!("{} {}", marker, label))?;
+        }
+        Ok(())
+    };
+
+    loop {
+        render(&query, selected, &term)?;
+        match term.read_key()? {
+            Key::Char(c) => {
+                query.push(c);
+                selected = 0;
             }
-        })
-        .collect();
-
-    let selection = Select::with_theme(&ColorfulTheme::default())
-        .with_prompt("Select a directory to open in Finder")
-        .items(&labels)
-        .default(0)
-        .interact_opt()?;
-
-    if let Some(idx) = selection {
-        let chosen = matches[idx];
-        // The `id` unambiguously identifies the directory; we use the
-        // cached path here (which is what Finder needs), and print the id
-        // for traceability.
-        println!("id={} path={}", chosen.id, chosen.path.display());
-        Command::new("open")
-            .arg(&chosen.path)
-            .status()
-            .context("running `open`")?;
+            Key::Backspace => {
+                query.pop();
+                selected = 0;
+            }
+            Key::ArrowDown => {
+                let n = filter(&query).len();
+                if n > 0 && selected + 1 < n {
+                    selected += 1;
+                }
+            }
+            Key::ArrowUp => {
+                if selected > 0 {
+                    selected -= 1;
+                }
+            }
+            Key::Enter => {
+                let idxs = filter(&query);
+                if !idxs.is_empty() && selected < idxs.len() {
+                    term.clear_screen()?;
+                    return Ok(Some(&entries[idxs[selected]]));
+                }
+            }
+            Key::Escape => {
+                term.clear_screen()?;
+                return Ok(None);
+            }
+            _ => {}
+        }
     }
-
-    Ok(())
 }
 
 // ---------- main ----------
