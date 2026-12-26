@@ -44,8 +44,45 @@ struct Cache {
 
 // ---------- CLI ----------
 
+const CONFIG_HELP: &str = "\
+CONFIGURATION:
+
+nyx reads ~/nyx-config.json to know where to search. It never creates this
+file -- if it is missing, `nyx search` fails with an error.
+
+The file is a JSON object with a single \"roots\" key holding an array of
+absolute directory paths:
+
+    {
+        \"roots\": [\"/root1\", \"/root2\"]
+    }
+
+Each root is walked recursively by `nyx search`, which scans for Nyx15.json
+files and collects the directories whose description or tags match. Roots
+that do not exist (e.g. an unmounted drive) are skipped with a warning rather
+than causing an error, so you can list roots that are only sometimes available.
+
+Scan results are cached at /tmp/nyx-cache.json for 20 minutes to keep searches
+fast. Any edit to a Nyx15.json (via `nyx init`, `nyx description`, `nyx tag`,
+or `nyx tags`) invalidates that cache, so the next search rescans and reflects
+your changes.
+
+To get started, create the file with your own roots:
+
+    cat > ~/nyx-config.json <<'EOF'
+    {
+        \"roots\": [\"/Users/me/Projects\", \"/Users/me/Notes\"]
+    }
+    EOF
+";
+
 #[derive(Parser, Debug)]
-#[command(name = "nyx", version, about = "Tag and search directories")]
+#[command(
+    name = "nyx",
+    version,
+    about = "Tag and search directories",
+    after_help = CONFIG_HELP
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Commands,
@@ -59,31 +96,14 @@ enum Commands {
         description: String,
     },
     /// Edit the description of the local nyx file
-    Set {
-        #[command(subcommand)]
-        what: SetWhat,
-    },
-    /// Add a tag (prompts for it) to the local nyx file
-    Add {
-        #[command(subcommand)]
-        what: AddWhat,
-    },
+    Description,
+    /// Add a tag to the local nyx file
+    Tag,
     /// List / remove / add tags interactively
     Tags,
-    /// Search all roots for directories whose description or tags contain the substring
+    /// Search all roots for directories whose description or tags contain the
+    /// substring. Requires ~/nyx-config.json; see `nyx --help`.
     Search { search_pattern: String },
-}
-
-#[derive(Subcommand, Debug)]
-enum SetWhat {
-    /// Edit the description
-    Description,
-}
-
-#[derive(Subcommand, Debug)]
-enum AddWhat {
-    /// Add a tag
-    Tag,
 }
 
 // ---------- Helpers ----------
@@ -385,12 +405,8 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Commands::Init { description } => cmd_init(description),
-        Commands::Set { what } => match what {
-            SetWhat::Description => cmd_set_description(),
-        },
-        Commands::Add { what } => match what {
-            AddWhat::Tag => cmd_add_tag(),
-        },
+        Commands::Description => cmd_set_description(),
+        Commands::Tag => cmd_add_tag(),
         Commands::Tags => cmd_tags(),
         Commands::Search { search_pattern } => cmd_search(search_pattern),
     }
